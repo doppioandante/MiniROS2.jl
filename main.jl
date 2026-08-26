@@ -2,19 +2,50 @@
 module RCL
     module librcl
         using CBinding
+        using Libdl
+
+        # librmw_implementation.so runs an eager "is $RMW_IMPLEMENTATION
+        # loadable" self-check as a load-time (constructor) side effect, and
+        # that check calls libc exit(1) directly — not a catchable Julia
+        # error — if it can't dlopen the backend yet. `using miniros2jazzy_jll`
+        # below dlopens librmw_implementation as one of its declared library
+        # products, so if RMW_IMPLEMENTATION is already set when that
+        # `using` runs, the whole process is killed before we ever get a
+        # chance to preload the backend ourselves. Unset it around the
+        # `using` and restore it after, once the JLL (and the backend we
+        # preload right after) are safely loaded.
+        _saved_rmw_impl = get(ENV, "RMW_IMPLEMENTATION", nothing)
+        delete!(ENV, "RMW_IMPLEMENTATION")
+        using miniros2jazzy_jll
+        _saved_rmw_impl !== nothing && (ENV["RMW_IMPLEMENTATION"] = _saved_rmw_impl)
+
         let
+            prefix = miniros2jazzy_jll.artifact_dir
+            # librmw_implementation dlopen()s the concrete RMW backend
+            # (e.g. librmw_cyclonedds_cpp.so) by bare name at runtime — that's
+            # not a DT_NEEDED entry our -rpath below covers, and it's not
+            # fixed by setting LD_LIBRARY_PATH either: glibc's dynamic linker
+            # only parses that variable once at process startup, not on each
+            # later dlopen() call. Instead, pre-load the plugin by absolute
+            # path now (with RTLD_GLOBAL) so it's already resident in the
+            # process by the time librmw_implementation dlopen()s it by bare
+            # SONAME — dlopen finds an already-loaded library by name
+            # regardless of search path. Its own deps (libddsc etc.) resolve
+            # fine via its baked-in $ORIGIN rpath from the BinaryBuilder build.
+            Libdl.dlopen(joinpath(prefix, "lib", "librmw_cyclonedds_cpp.so"), Libdl.RTLD_GLOBAL | Libdl.RTLD_NOW)
             c`-fparse-all-comments
-                -I../miniros2/prefix/include/rcl
-                -I../miniros2/prefix/include/rcutils
-                -I../miniros2/prefix/include/rmw
-                -I../miniros2/prefix/include/rcl_yaml_param_parser
-                -I../miniros2/prefix/include/type_description_interfaces
-                -I../miniros2/prefix/include/rosidl_runtime_c
-                -I../miniros2/prefix/include/service_msgs
-                -I../miniros2/prefix/include/builtin_interfaces
-                -I../miniros2/prefix/include/rosidl_typesupport_interface
-                -I../miniros2/prefix/include/rosidl_dynamic_typesupport
-                -L../miniros2/prefix/lib
+                -I$(prefix)/include/rcl
+                -I$(prefix)/include/rcutils
+                -I$(prefix)/include/rmw
+                -I$(prefix)/include/rcl_yaml_param_parser
+                -I$(prefix)/include/type_description_interfaces
+                -I$(prefix)/include/rosidl_runtime_c
+                -I$(prefix)/include/service_msgs
+                -I$(prefix)/include/builtin_interfaces
+                -I$(prefix)/include/rosidl_typesupport_interface
+                -I$(prefix)/include/rosidl_dynamic_typesupport
+                -L$(prefix)/lib
+                -Wl,-rpath,$(prefix)/lib
                 -lrcl
                 -lrcutils
                 -lrmw
